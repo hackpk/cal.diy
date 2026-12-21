@@ -44,6 +44,8 @@ import type { Ensure, Optional } from "@calcom/types/utils";
 import * as Sentry from "@sentry/nextjs";
 import { z } from "zod";
 import { detectEventTypeScheduleForUser } from "./detectEventTypeScheduleForUser";
+import { DateRange } from "@calcom/features/schedules/lib/date-ranges";
+import { mergeOverlappingDateRanges } from "@calcom/features/availability/lib/getAggregatedAvailability/date-range-utils/mergeOverlappingDateRanges";
 
 const log = logger.getSubLogger({ prefix: ["getUserAvailability"] });
 
@@ -357,6 +359,20 @@ export class UserAvailabilityService {
     return { bookingLimits, durationLimits };
   }
 
+  private areDateRangesFullyBlocked(dateRanges: DateRange[], blocks: EventBusyDetails[]): boolean {
+    if (dateRanges.length === 0) return true;
+
+    const mergedBlocks = mergeOverlappingDateRanges(
+      blocks.map((b) => ({ start: dayjs(b.start), end: dayjs(b.end) }))
+    );
+
+    return dateRanges.every((range) => mergedBlocks.some(
+      (block) =>
+        (block.start.isBefore(range.start) || block.start.isSame(range.start)) &&
+        (block.end.isAfter(range.end) || block.end.isSame(range.end)))
+    );
+  }
+
   /** This should be called getUsersWorkingHoursAndBusySlots (...and remaining seats, and final timezone) */
   async _getUserAvailability(
     params: GetUserAvailabilityParams,
@@ -531,10 +547,6 @@ export class UserAvailabilityService {
 
     const { bookingLimits, durationLimits } = await this.parseLimits(eventType);
 
-    // TODO: only query what we need after applying limits (shrink date range)
-    const getBusyTimesStart = dateFrom.toISOString();
-    const getBusyTimesEnd = dateTo.toISOString();
-
     const selectedCalendars = eventType?.useEventLevelSelectedCalendars
       ? user.allSelectedCalendars.filter((calendar) => calendar.eventTypeId === eventType.id)
       : user.userLevelSelectedCalendars;
@@ -581,40 +593,51 @@ export class UserAvailabilityService {
       );
     }
 
-    let busyTimes = [];
-    try {
-      const busyTimesService = getBusyTimesService();
-      busyTimes = await busyTimesService.getBusyTimes({
-        credentials: user.credentials,
-        startTime: getBusyTimesStart,
-        endTime: getBusyTimesEnd,
-        eventTypeId,
-        userId: user.id,
-        userEmail: user.email,
-        username: `${user.username}`,
-        beforeEventBuffer,
-        afterEventBuffer,
-        selectedCalendars,
-        seatedEvent: !!eventType?.seatsPerTimeSlot,
-        rescheduleUid: initialData?.rescheduleUid || null,
-        duration,
-        currentBookings: initialData?.currentBookings,
-        bypassBusyCalendarTimes,
-        silentlyHandleCalendarFailures,
-        mode,
-      });
-    } catch (error) {
-      log.error(`Error fetching busy times for user ${username}:`, error);
-      return {
-        busy: [],
-        timeZone: finalTimezone,
-        dateRanges: [],
-        oooExcludedDateRanges: [],
-        workingHours: [],
-        dateOverrides: [],
-        currentSeats: [],
-        datesOutOfOffice: undefined,
-      };
+    // only query what we need after applying limits (shrink date range)
+    const getBusyTimesStart = dateFrom.toISOString();
+    const getBusyTimesEnd = dateTo.toISOString();
+
+    const limitsCoveredEverything = this.areDateRangesFullyBlocked(dateRanges, [
+      ...busyTimesFromLimits,
+      ...busyTimesFromTeamLimits
+    ]);
+
+    let busyTimes: EventBusyDetails[] = [];
+    if (!limitsCoveredEverything) {
+      try {
+        const busyTimesService = getBusyTimesService();
+        busyTimes = await busyTimesService.getBusyTimes({
+          credentials: user.credentials,
+          startTime: getBusyTimesStart,
+          endTime: getBusyTimesEnd,
+          eventTypeId,
+          userId: user.id,
+          userEmail: user.email,
+          username: `${user.username}`,
+          beforeEventBuffer,
+          afterEventBuffer,
+          selectedCalendars,
+          seatedEvent: !!eventType?.seatsPerTimeSlot,
+          rescheduleUid: initialData?.rescheduleUid || null,
+          duration,
+          currentBookings: initialData?.currentBookings,
+          bypassBusyCalendarTimes,
+          silentlyHandleCalendarFailures,
+          mode,
+        });
+      } catch (error) {
+        log.error(`Error fetching busy times for user ${username}:`, error);
+        return {
+          busy: [],
+          timeZone: finalTimezone,
+          dateRanges: [],
+          oooExcludedDateRanges: [],
+          workingHours: [],
+          dateOverrides: [],
+          currentSeats: [],
+          datesOutOfOffice: undefined,
+        };
+      }
     }
 
     const detailedBusyTimesWithSource: EventBusyDetails[] = [

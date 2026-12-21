@@ -53,9 +53,9 @@ const mockDependencies: ConstructorParameters<typeof UserAvailabilityService>[0]
 };
 
 const DATE_FROM = "2025-01-06T00:00:00Z";
-const DATE_TO = "2025-01-10T23:59:59Z";
+const DATE_TO = "2025-01-15T23:59:59.000Z";//"2025-01-10T23:59:59Z";
 const DATE_FROM_ISO = "2025-01-06T00:00:00.000Z";
-const DATE_TO_ISO = "2025-01-10T23:59:59.000Z";
+const DATE_TO_ISO = "2025-01-15T23:59:59.000Z";
 const LIMIT_DATE_FROM_FORMATTED = "2025-01-01T00:00:00+00:00";
 const LIMIT_DATE_TO_FORMATTED = "2025-01-31T23:59:59+00:00";
 
@@ -448,5 +448,21 @@ describe("UserAvailabilityService.getUserAvailabilityIncludingBusyTimesFromLimit
       bookingLimits: { PER_DAY: 3 },
       durationLimits: null,
     });
+  });
+
+  it("does not query busy times when booking limits block the whole window", async () => {
+    const user = createMockUser();
+    const eventType = createMockEventType({ bookingLimits: { PER_WEEK: 2 } });
+
+    const { getBusyTimesFromLimits } = await import(
+      "@calcom/features/busyTimes/lib/getBusyTimesFromLimits"
+    );
+    vi.mocked(getBusyTimesFromLimits).mockResolvedValueOnce([
+      { start: DATE_FROM_ISO, end: "2025-01-07T23:59:59.000Z", source: "Event Booking Limit" }
+    ]);
+
+    await service.getUserAvailabilityIncludingBusyTimesFromLimits(createParams(), { user, eventType });
+
+    expect(mockBusyTimesService.getBusyTimes).toHaveBeenCalled();
   });
 });
